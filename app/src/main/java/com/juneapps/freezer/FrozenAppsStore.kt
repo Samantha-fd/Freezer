@@ -14,7 +14,15 @@ data class FrozenAppRecord(
     val method: String = "disabled"
 )
 
-class FrozenAppsStore(context: Context) {
+internal interface FrozenRecords {
+    fun loadFrozenApps(): List<FrozenAppRecord>
+    fun addFrozenApp(record: FrozenAppRecord)
+    fun removeFrozenApp(packageName: String)
+    fun isOnboardingComplete(): Boolean
+    fun markOnboardingComplete()
+}
+
+class FrozenAppsStore(context: Context) : FrozenRecords {
 
     private val prefs: SharedPreferences = context.getSharedPreferences(
         PREFS_NAME, Context.MODE_PRIVATE
@@ -22,7 +30,7 @@ class FrozenAppsStore(context: Context) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun loadFrozenApps(): List<FrozenAppRecord> {
+    override fun loadFrozenApps(): List<FrozenAppRecord> {
         val raw = prefs.getString(KEY_FROZEN_APPS, null) ?: return emptyList()
         return try {
             json.decodeFromString(raw)
@@ -36,23 +44,23 @@ class FrozenAppsStore(context: Context) {
         prefs.edit().putString(KEY_FROZEN_APPS, raw).apply()
     }
 
-    fun addFrozenApp(record: FrozenAppRecord) {
+    override fun addFrozenApp(record: FrozenAppRecord) {
         val current = loadFrozenApps().toMutableList()
         current.removeAll { it.packageName == record.packageName }
         current.add(record)
         saveFrozenApps(current)
     }
 
-    fun removeFrozenApp(packageName: String) {
+    override fun removeFrozenApp(packageName: String) {
         val current = loadFrozenApps().filter { it.packageName != packageName }
         saveFrozenApps(current)
     }
 
-    fun isOnboardingComplete(): Boolean {
+    override fun isOnboardingComplete(): Boolean {
         return prefs.getBoolean(KEY_ONBOARDING_DONE, false)
     }
 
-    fun markOnboardingComplete() {
+    override fun markOnboardingComplete() {
         prefs.edit().putBoolean(KEY_ONBOARDING_DONE, true).apply()
     }
     companion object {

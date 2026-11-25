@@ -4,18 +4,26 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class FreezerViewModel(application: Application) : AndroidViewModel(application) {
+class FreezerViewModel internal constructor(
+    application: Application,
+    private val freezeRepository: FreezeOperations,
+    private val frozenAppsStore: FrozenRecords,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val refreshWidgets: () -> Unit
+) : AndroidViewModel(application) {
+    constructor(application: Application) : this(
+        application, FreezeRepository(application), FrozenAppsStore(application),
+        Dispatchers.IO, { ShortcutTarget.refresh(application) }
+    )
 
     private val appRepository = AppRepository(application)
-    private val freezeRepository = FreezeRepository(application)
-
-    private val frozenAppsStore = FrozenAppsStore(application)
     private val _installedApps = MutableStateFlow<List<InstalledApp>>(emptyList())
     val installedApps: StateFlow<List<InstalledApp>> = _installedApps.asStateFlow()
 
@@ -51,7 +59,7 @@ class FreezerViewModel(application: Application) : AndroidViewModel(application)
 
     private suspend fun restoreFrozenApps() {
         kotlinx.coroutines.coroutineScope {
-            val records = withContext(Dispatchers.IO) {
+            val records = withContext(ioDispatcher) {
                 frozenAppsStore.loadFrozenApps()
             }
             val packageManager = getApplication<Application>().packageManager
@@ -77,12 +85,12 @@ class FreezerViewModel(application: Application) : AndroidViewModel(application)
 
     fun checkShizukuStatus() {
         viewModelScope.launch {
-            val ready = withContext(Dispatchers.IO) { freezeRepository.isShizukuReady() }
+            val ready = withContext(ioDispatcher) { freezeRepository.isShizukuReady() }
             if (!ready) {
                 _shizukuStatus.value = ShizukuStatus.NOT_RUNNING
                 return@launch
             }
-            val permission = withContext(Dispatchers.IO) { freezeRepository.hasPermission() }
+            val permission = withContext(ioDispatcher) { freezeRepository.hasPermission() }
             _shizukuStatus.value = if (permission) ShizukuStatus.READY else ShizukuStatus.NEEDS_PERMISSION
             if (permission) {
                 restoreJob.join()
@@ -95,7 +103,7 @@ class FreezerViewModel(application: Application) : AndroidViewModel(application)
         val records = frozenAppsStore.loadFrozenApps()
         val pm = getApplication<Application>().packageManager
         for (record in records) {
-            val frozen = withContext(Dispatchers.IO) {
+            val frozen = withContext(ioDispatcher) {
                 try {
                     if (record.method == "suspended") freezeRepository.isSuspended(record.packageName)
                     else pm.getApplicationEnabledSetting(record.packageName) == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
@@ -107,13 +115,13 @@ class FreezerViewModel(application: Application) : AndroidViewModel(application)
                 _selectedApps.value = _selectedApps.value.filterNot { it.packageName == record.packageName }
             }
         }
-        ShortcutTarget.refresh(getApplication())
+        refreshWidgets()
     }
 
     fun loadInstalledApps() {
         viewModelScope.launch {
             _isLoading.value = true
-            val apps = withContext(Dispatchers.IO) {
+            val apps = withContext(ioDispatcher) {
                 appRepository.getInstalledApps()
             }
             _installedApps.value = apps
@@ -144,7 +152,7 @@ class FreezerViewModel(application: Application) : AndroidViewModel(application)
                     _failedAppIds.value += app.packageName
                     continue
                 }
-                when (val result = withContext(Dispatchers.IO) { freezeRepository.freezeApp(app.packageName) }) {
+                when (val result = withContext(ioDispatcher) { freezeRepository.freezeApp(app.packageName) }) {
                     is FreezeRepository.FreezeResult.Success -> {
                         recordFrozen(app, "suspended")
                         successCount++
@@ -181,7 +189,7 @@ class FreezerViewModel(application: Application) : AndroidViewModel(application)
         _fallbackApp.value = null
         viewModelScope.launch {
             if (disable && frozenAppsStore.loadFrozenApps().size < 16) {
-                val result = withContext(Dispatchers.IO) { freezeRepository.disableApp(app.packageName) }
+                val result = withContext(ioDispatcher) { freezeRepository.disableApp(app.packageName) }
                 if (result is FreezeRepository.FreezeResult.Success) {
                     recordFrozen(app, "disabled")
                     _failedAppIds.value -= app.packageName
@@ -195,7 +203,7 @@ class FreezerViewModel(application: Application) : AndroidViewModel(application)
     private fun recordFrozen(app: InstalledApp, method: String) {
         frozenAppsStore.addFrozenApp(FrozenAppRecord(app.packageName, app.appName, System.currentTimeMillis(), method))
         _selectedApps.value = _selectedApps.value + app
-        ShortcutTarget.refresh(getApplication())
+        refreshWidgets()
     }
 
     private val _shatteringAppIds = MutableStateFlow<Set<String>>(emptySet())
@@ -203,14 +211,14 @@ class FreezerViewModel(application: Application) : AndroidViewModel(application)
 
     fun removeApp(app: InstalledApp) {
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
+            val result = withContext(ioDispatcher) {
                 val method = frozenAppsStore.loadFrozenApps().firstOrNull { it.packageName == app.packageName }?.method ?: "disabled"
                 freezeRepository.unfreezeApp(app.packageName, method)
             }
             if (result is FreezeRepository.FreezeResult.Success) {
                 startShatter(app.packageName)
                 frozenAppsStore.removeFrozenApp(app.packageName)
-                ShortcutTarget.refresh(getApplication())
+                refreshWidgets()
                 _lastResult.value = UiMessage.Info("${app.appName} unfrozen")
             } else {
                 handleFreezeResult(result, app, isFreeze = false)
@@ -227,10 +235,10 @@ class FreezerViewModel(application: Application) : AndroidViewModel(application)
             val record = frozenAppsStore.loadFrozenApps().firstOrNull { it.packageName == packageName }
             if (record == null) {
                 _lastResult.value = UiMessage.Error("That app is no longer frozen.")
-                ShortcutTarget.refresh(getApplication())
+                refreshWidgets()
                 return@launch
             }
-            val result = withContext(Dispatchers.IO) { freezeRepository.unfreezeApp(record.packageName, record.method) }
+            val result = withContext(ioDispatcher) { freezeRepository.unfreezeApp(record.packageName, record.method) }
             if (result is FreezeRepository.FreezeResult.Success) {
                 frozenAppsStore.removeFrozenApp(record.packageName)
                 if (_selectedApps.value.any { it.packageName == record.packageName }) {
@@ -239,7 +247,7 @@ class FreezerViewModel(application: Application) : AndroidViewModel(application)
                     _selectedApps.value = _selectedApps.value.filterNot { it.packageName == record.packageName }
                 }
                 _lastResult.value = UiMessage.Info("${record.appName} unfrozen")
-                ShortcutTarget.refresh(getApplication())
+                refreshWidgets()
             } else {
                 _lastResult.value = UiMessage.Error(when (result) {
                     is FreezeRepository.FreezeResult.PermissionDenied -> "Shizuku permission required."
@@ -275,7 +283,7 @@ class FreezerViewModel(application: Application) : AndroidViewModel(application)
             is FreezeRepository.FreezeResult.Success -> {
                 if (isFreeze) {
                     _selectedApps.value = _selectedApps.value + app
-                    viewModelScope.launch(Dispatchers.IO) {
+                    viewModelScope.launch(ioDispatcher) {
                         frozenAppsStore.addFrozenApp(
                             FrozenAppRecord(
                                 packageName = app.packageName,
@@ -289,7 +297,7 @@ class FreezerViewModel(application: Application) : AndroidViewModel(application)
                     _selectedApps.value = _selectedApps.value.filter {
                         it.packageName != app.packageName
                     }
-                    viewModelScope.launch(Dispatchers.IO) {
+                    viewModelScope.launch(ioDispatcher) {
                         frozenAppsStore.removeFrozenApp(app.packageName)
                     }
                     _lastResult.value = UiMessage.Info("${app.appName} unfrozen")
@@ -317,7 +325,7 @@ class FreezerViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun dismissOnboarding() {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
             frozenAppsStore.markOnboardingComplete()
         }
         _showOnboarding.value = false

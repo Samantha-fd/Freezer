@@ -5,7 +5,16 @@ import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuBinderWrapper
 import rikka.shizuku.SystemServiceHelper
 
-class FreezeRepository(private val context: android.content.Context) {
+internal interface FreezeOperations {
+    fun isShizukuReady(): Boolean
+    fun hasPermission(): Boolean
+    fun freezeApp(packageName: String): FreezeRepository.FreezeResult
+    fun disableApp(packageName: String): FreezeRepository.FreezeResult
+    fun unfreezeApp(packageName: String, method: String): FreezeRepository.FreezeResult
+    fun isSuspended(packageName: String): Boolean
+}
+
+class FreezeRepository(private val context: android.content.Context) : FreezeOperations {
 
     sealed class FreezeResult {
         data object Success : FreezeResult()
@@ -15,7 +24,7 @@ class FreezeRepository(private val context: android.content.Context) {
         data class Indeterminate(val message: String) : FreezeResult()
     }
 
-    fun isShizukuReady(): Boolean {
+    override fun isShizukuReady(): Boolean {
         return try {
             Shizuku.pingBinder()
         } catch (_: Exception) {
@@ -23,7 +32,7 @@ class FreezeRepository(private val context: android.content.Context) {
         }
     }
 
-    fun hasPermission(): Boolean {
+    override fun hasPermission(): Boolean {
         if (!isShizukuReady()) return false
         return try {
             Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -32,14 +41,14 @@ class FreezeRepository(private val context: android.content.Context) {
         }
     }
 
-    fun freezeApp(packageName: String): FreezeResult = suspendApp(packageName, true)
+    override fun freezeApp(packageName: String): FreezeResult = suspendApp(packageName, true)
 
-    fun disableApp(packageName: String): FreezeResult = setEnabledState(packageName, false)
+    override fun disableApp(packageName: String): FreezeResult = setEnabledState(packageName, false)
 
-    fun unfreezeApp(packageName: String, method: String = "disabled"): FreezeResult =
+    override fun unfreezeApp(packageName: String, method: String): FreezeResult =
         if (method == "suspended") suspendApp(packageName, false) else setEnabledState(packageName, true)
 
-    fun isSuspended(packageName: String): Boolean {
+    override fun isSuspended(packageName: String): Boolean {
         val info = context.packageManager.getApplicationInfo(packageName, android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS)
         return info.flags and android.content.pm.ApplicationInfo.FLAG_SUSPENDED != 0
     }
